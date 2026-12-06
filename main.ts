@@ -38,6 +38,7 @@ const mul = (a, b) => ({
   eo: b.ep.map((j, i) => (a.eo[j] + b.eo[i]) % 2),
 });
 const MV = [];
+const MF = [];
 for (let f = 0; f < 6; f++) {
   const n = NORM[FACES[f]];
   const fwd = FP.map((p, i) => (p[0] * n[0] + p[1] * n[1] + p[2] * n[2] === 1 ? fid([...rotv(n, p.slice(0, 3)), ...rotv(n, p.slice(3))]) : i));
@@ -56,6 +57,9 @@ for (let f = 0; f < 6; f++) {
     q.ep[i] = j;
     q.eo[i] = ET[j].indexOf(s);
   });
+  MF[f * 3] = fwd;
+  MF[f * 3 + 1] = fwd.map((t) => fwd[t]);
+  MF[f * 3 + 2] = MF[f * 3 + 1].map((t) => fwd[t]);
   MV[f * 3] = q;
   MV[f * 3 + 1] = mul(q, q);
   MV[f * 3 + 2] = mul(MV[f * 3 + 1], q);
@@ -238,6 +242,7 @@ function initTables() {
   P2A = bfs(40320, CPM, 24, SPM, HM);
   P2B = bfs(40320, UEM, 24, SPM, HM);
   buildBalls(RAD);
+  buildBall8();
 }
 // exact balls around the identity coset in (twist, flip, slice): BL[r] holds every coordinate triple within r moves (hashed bitset)
 const RAD = 7;
@@ -245,33 +250,135 @@ const BS = [];
 const BL = [];
 const hk = (t, f, s) => Math.imul(((t * 2048 + f) * 495 + s) | 0, 0x9e3779b1);
 function buildBalls(R) {
-  const bitsFor = (r) => (r >= 7 ? 28 : r >= 6 ? 23 : r >= 5 ? 20 : 17);
+  const bitsFor = (r) => (r >= 7 ? 28 : r >= 6 ? 24 : r >= 5 ? 21 : 18);
   for (let r = 0; r <= R; r++) {
     BS[r] = 32 - bitsFor(r);
     BL[r] = new Uint32Array(1 << (bitsFor(r) - 5));
   }
-  const set = (r, t, f, s) => { const h = hk(t, f, s) >>> BS[r]; BL[r][h >>> 5] |= 1 << (h & 31); };
-  const has = (r, t, f, s) => { const h = hk(t, f, s) >>> BS[r]; return (BL[r][h >>> 5] >>> (h & 31)) & 1; };
-  let fr = [[0, 0, 0]];
-  for (let r = 0; r <= R; r++) set(r, 0, 0, 0);
-  // rings via a growing frontier of typed arrays
-  let ft = new Uint16Array([0]), ff = new Uint16Array([0]), fs = new Uint16Array([0]);
+  const set = (r, k) => { const h = Math.imul(k | 0, 0x9e3779b1) >>> BS[r]; BL[r][h >>> 5] |= 1 << (h & 31); };
+  for (let r = 0; r <= R; r++) set(r, 0);
+  const KB = new Uint32Array(18);
+  let prev = new Uint32Array(0);
+  let cur = Uint32Array.of(0);
   for (let r = 1; r <= R; r++) {
     const last = r === R;
-    const cap = ft.length * 12 + 4;
-    const nt = new Uint16Array(last ? 0 : cap), nf = new Uint16Array(last ? 0 : cap), ns = new Uint16Array(last ? 0 : cap);
+    const cand = new Uint32Array(last ? 0 : cur.length * 18);
     let n = 0;
-    for (let i = 0; i < ft.length; i++) {
-      const t = ft[i], f = ff[i], s = fs[i];
-      for (let m = 0; m < 18; m++) {
-        const a = TW[t * 18 + m], b = FM[f * 18 + m], c = SC[s * 18 + m];
-        if (has(r, a, b, c)) continue;
-        for (let q = r; q <= R; q++) set(q, a, b, c);
-        if (!last) { nt[n] = a; nf[n] = b; ns[n] = c; n++; }
-      }
+    for (let i = 0; i < cur.length; i++) {
+      const k = cur[i];
+      const t = (k / 1013760) | 0, f = ((k % 1013760) / 495) | 0, s = k % 495;
+      if (last) {
+        for (let m = 0; m < 18; m++) KB[m] = (TW[t * 18 + m] * 2048 + FM[f * 18 + m]) * 495 + SC[s * 18 + m];
+        for (let m = 0; m < 18; m++) set(R, KB[m]);
+      } else for (let m = 0; m < 18; m++) cand[n++] = (TW[t * 18 + m] * 2048 + FM[f * 18 + m]) * 495 + SC[s * 18 + m];
     }
-    ft = nt.subarray(0, n); ff = nf.subarray(0, n); fs = ns.subarray(0, n);
+    if (last) break;
+    const c = cand.subarray(0, n).sort();
+    const nx = new Uint32Array(n);
+    let m = 0, ip = 0, ic = 0;
+    for (let i = 0; i < n; i++) {
+      const k = c[i];
+      if (i > 0 && k === c[i - 1]) continue;
+      while (ip < prev.length && prev[ip] < k) ip++;
+      while (ic < cur.length && cur[ic] < k) ic++;
+      if ((ip < prev.length && prev[ip] === k) || (ic < cur.length && cur[ic] === k)) continue;
+      nx[m++] = k;
+      for (let q = r; q <= R; q++) set(q, k);
+    }
+    prev = cur;
+    cur = nx.subarray(0, m);
   }
+}
+
+
+// ---- 8 symmetries (sign flips of x, y, z) acting on the three phase-1 coordinates; ball of radius 8 stored as canonical keys
+let SYT, SYF, SYS, MNT, GN, GL;
+const B8 = 28;
+function buildBall8() {
+  SYT = new Uint16Array(8 * 2187);
+  SYF = new Uint16Array(8 * 2048);
+  SYS = new Uint16Array(8 * 495);
+  for (let g = 0; g < 8; g++) {
+    const sg = [g & 1 ? -1 : 1, g & 2 ? -1 : 1, g & 4 ? -1 : 1];
+    const PS = FP.map((p) => fid([p[0] * sg[0], p[1] * sg[1], p[2] * sg[2], p[3] * sg[0], p[4] * sg[1], p[5] * sg[2]]));
+    const gm = [];
+    for (let m = 0; m < 18; m++) {
+      const c = [];
+      for (let i = 0; i < 54; i++) c[PS[i]] = PS[MF[m][i]];
+      gm[m] = MF.findIndex((q) => q.every((v, i) => v === c[i]));
+    }
+    const walk = (n, T, tab, off) => {
+      const seen = new Int32Array(n).fill(-1);
+      seen[0] = 0;
+      const q = [0];
+      for (let h = 0; h < q.length; h++) {
+        const x = q[h];
+        for (let m = 0; m < 18; m++) {
+          const y = T[x * 18 + m];
+          const z = T[seen[x] * 18 + gm[m]];
+          if (seen[y] < 0) { seen[y] = z; q.push(y); } else if (seen[y] !== z) throw new Error('symmetry not a graph automorphism');
+        }
+      }
+      for (let i = 0; i < n; i++) tab[off + i] = seen[i];
+    };
+    walk(2187, TW, SYT, g * 2187);
+    walk(2048, FM, SYF, g * 2048);
+    walk(495, SC, SYS, g * 495);
+  }
+  MNT = new Uint16Array(2187);
+  GN = new Uint8Array(2187);
+  GL = new Uint8Array(2187 * 8);
+  for (let t = 0; t < 2187; t++) {
+    let b = 9999;
+    for (let g = 0; g < 8; g++) { const v = SYT[g * 2187 + t]; if (v < b) { b = v; GN[t] = 0; } if (v === b) GL[t * 8 + GN[t]++] = g; }
+    MNT[t] = b;
+  }
+  BL[8] = new Uint32Array(1 << (B8 - 5));
+  BS[8] = 32 - B8;
+  const set = (k) => { const h = Math.imul(k | 0, 0x9e3779b1) >>> BS[8]; BL[8][h >>> 5] |= 1 << (h & 31); };
+  const KB = new Uint32Array(18);
+  let prev = new Uint32Array(0);
+  let cur = Uint32Array.of(0);
+  set(0);
+  for (let r = 1; r <= 8; r++) {
+    const last = r === 8;
+    const cand = new Uint32Array(last ? 0 : cur.length * 18);
+    let n = 0;
+    for (let i = 0; i < cur.length; i++) {
+      const k = cur[i];
+      const t = (k / 1013760) | 0, f = ((k % 1013760) / 495) | 0, s = k % 495;
+      if (last) {
+        for (let m = 0; m < 18; m++) KB[m] = canon(TW[t * 18 + m], FM[f * 18 + m], SC[s * 18 + m]);
+        for (let m = 0; m < 18; m++) { const h = Math.imul(KB[m] | 0, 0x9e3779b1) >>> 4; BL[8][h >>> 5] |= 1 << (h & 31); }
+      } else for (let m = 0; m < 18; m++) cand[n++] = canon(TW[t * 18 + m], FM[f * 18 + m], SC[s * 18 + m]);
+    }
+    if (last) break;
+    const c = cand.subarray(0, n).sort();
+    const nx = new Uint32Array(n);
+    let m = 0, ip = 0, ic = 0;
+    for (let i = 0; i < n; i++) {
+      const k = c[i];
+      if (i > 0 && k === c[i - 1]) continue;
+      while (ip < prev.length && prev[ip] < k) ip++;
+      while (ic < cur.length && cur[ic] < k) ic++;
+      if ((ip < prev.length && prev[ip] === k) || (ic < cur.length && cur[ic] === k)) continue;
+      nx[m++] = k;
+      set(k);
+    }
+    prev = cur;
+    cur = nx.subarray(0, m);
+  }
+}
+function canon(t, f, s) {
+  const n = GN[t];
+  let g = GL[t * 8] ;
+  let bf = SYF[g * 2048 + f], bs = SYS[g * 495 + s];
+  for (let i = 1; i < n; i++) {
+    g = GL[t * 8 + i];
+    const f2 = SYF[g * 2048 + f], s2 = SYS[g * 495 + s];
+    if (f2 < bf || (f2 === bf && s2 < bs)) { bf = f2; bs = s2; }
+  }
+  return (MNT[t] * 2048 + bf) * 495 + bs;
 }
 
 // ---- views
@@ -370,6 +477,11 @@ const CM1 = Int8Array.from({ length: 18 }, (_, m) => FWD[FWD[(m / 3) | 0]] * 3 +
 const OT = new Int32Array(120);
 const OF = new Int32Array(120);
 const OS = new Int32Array(120);
+const CMo = new Int32Array(20 * 20);
+const CTt = new Int32Array(20 * 20);
+const CFf = new Int32Array(20 * 20);
+const CSs = new Int32Array(20 * 20);
+const CHh = new Int32Array(20 * 20);
 function p1(d, rem, t, f, sl, last) {
   const l = NX1[last];
   const nrem = rem - 1;
@@ -377,22 +489,32 @@ function p1(d, rem, t, f, sl, last) {
   if (cnt > lim) stop = true;
   const R = T - d - 1;
   if (R < 0) return;
-  const bits = nrem <= RAD ? BL[nrem] : null;
-  const sh = nrem <= RAD ? BS[nrem] : 0;
+  const bits = nrem <= 8 ? BL[nrem] : null;
+  const sh = nrem <= 8 ? BS[nrem] : 0;
   const xb = R <= RAD ? BL[R] : null;
   const xsh = R <= RAD ? BS[R] : 0;
   const i0 = d * 2;
   const i1 = i0 + 2;
+  const base = d * 20;
+  let n = 0;
   for (let k = 0; k < l.length; k++) {
     const m = l[k];
     const nt = TW[t * 18 + m];
     const nf = FM[f * 18 + m];
     const ns = SC[sl * 18 + m];
     if (PA[nt * 495 + ns] > nrem || PB[nf * 495 + ns] > nrem) continue;
-    if (bits !== null) {
-      const h = Math.imul(((nt * 2048 + nf) * 495 + ns) | 0, 0x9e3779b1) >>> sh;
-      if (!((bits[h >>> 5] >>> (h & 31)) & 1)) continue;
-    } else if (P3[nt * 2048 + nf] > nrem) continue;
+    if (bits === null && P3[nt * 2048 + nf] > nrem) continue;
+    CMo[base + n] = m; CTt[base + n] = nt; CFf[base + n] = nf; CSs[base + n] = ns;
+    CHh[base + n] = bits === null ? 0 : Math.imul(nrem === 8 ? canon(nt, nf, ns) | 0 : ((nt * 2048 + nf) * 495 + ns) | 0, 0x9e3779b1) >>> sh;
+    n++;
+  }
+  if (bits !== null) {
+    let w = 0;
+    for (let j = 0; j < n; j++) { const h = CHh[base + j]; CHh[base + j] = (bits[h >>> 5] >>> (h & 31)) & 1; }
+  }
+  for (let j = 0; j < n; j++) {
+    if (bits !== null && CHh[base + j] === 0) continue;
+    const m = CMo[base + j], nt = CTt[base + j], nf = CFf[base + j], ns = CSs[base + j];
     const m0 = CM0[m];
     const m1 = CM1[m];
     const t0 = TW[OT[i0] * 18 + m0], f0 = FM[OF[i0] * 18 + m0], s0 = SC[OS[i0] * 18 + m0];
@@ -437,9 +559,15 @@ function runDepth(view, d1, tmax, nodeLimit) {
   } else p1(0, d1, t0, f0, (S0 / 24) | 0, 6);
   return { found, nodes: cnt, stopped: stop, T };
 }
+const dbg = {
+  in8: (t, f, s) => { const h = Math.imul(canon(t, f, s) | 0, 0x9e3779b1) >>> BS[8]; return (BL[8][h >>> 5] >>> (h & 31)) & 1; },
+  inR: (r, t, f, s) => { const h = Math.imul(((t * 2048 + f) * 495 + s) | 0, 0x9e3779b1) >>> BS[r]; return (BL[r][h >>> 5] >>> (h & 31)) & 1; },
+  tabs: () => ({ TW, FM, SC }),
+};
 
 // ---- driver
-const B = 24e6;
+const B = 34e6;
+const VO = [0, 4, 2, 3, 1, 5];
 function ok(c, ms) {
   let x = c;
   for (const m of ms) x = mul(x, MV[m]);
@@ -460,7 +588,7 @@ function solve(facelets, budget) {
   };
   for (let d1 = 0; d1 <= 20 && !best; d1++) for (let v = 0; v < 6 && !best; v++) take(runDepth(views[v], d1, T0, 1e9), v);
   for (let d1 = 0; d1 <= 13 && used < budget; d1++)
-    for (let v = 0; v < 6 && used < budget && best.length > 14 && d1 <= T0; v++) take(runDepth(views[v], d1, T0, budget - used + 1), v);
+    for (const v of VO) if (used < budget && best.length > 14 && d1 <= T0) take(runDepth(views[v], d1, T0, budget - used + 1), v);
   return { moves: best, used };
 }
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
